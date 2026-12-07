@@ -3809,6 +3809,13 @@ static int __smblib_set_prop_pd_active(struct smb_charger *chg, bool pd_active)
 	bool orientation, sink_attached, hvdcp;
 	u8 stat;
 
+	/*
+	 * Ignore repetitive notification while PD is already active,
+	 * matching smb5-lib and avoiding repeated ICL drops to 500mA.
+	 */
+	if (chg->pd_active && pd_active)
+		return 0;
+
 	chg->pd_active = pd_active;
 	if (chg->pd_active) {
 		chg->real_charger_type = POWER_SUPPLY_TYPE_USB_PD;
