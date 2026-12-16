@@ -828,8 +828,8 @@ migrate_top_tasks(struct task_struct *p, struct rq *src_rq, struct rq *dst_rq)
 	u32 prev_window = p->ravg.prev_window;
 	u8 src = src_rq->curr_table;
 	u8 dst = dst_rq->curr_table;
-	u8 *src_table;
-	u8 *dst_table;
+	u32 *src_table;
+	u32 *dst_table;
 
 	if (curr_window) {
 		src_table = src_rq->top_tasks[src];
@@ -1244,8 +1244,8 @@ static void update_top_tasks(struct task_struct *p, struct rq *rq,
 {
 	u8 curr = rq->curr_table;
 	u8 prev = 1 - curr;
-	u8 *curr_table = rq->top_tasks[curr];
-	u8 *prev_table = rq->top_tasks[prev];
+	u32 *curr_table = rq->top_tasks[curr];
+	u32 *prev_table = rq->top_tasks[prev];
 	int old_index, new_index, update_index;
 	u32 curr_window = p->ravg.curr_window;
 	u32 prev_window = p->ravg.prev_window;
@@ -2743,6 +2743,8 @@ static void _set_preferred_cluster(struct related_thread_group *grp)
 	struct task_struct *p;
 	u64 combined_demand = 0;
 	bool group_boost = false;
+	bool check_boost = sched_boost_policy() == SCHED_BOOST_ON_BIG;
+	bool trace = trace_sched_set_preferred_cluster_enabled();
 	u64 wallclock;
 	bool prev_skip_min = grp->skip_min;
 
@@ -2768,7 +2770,7 @@ static void _set_preferred_cluster(struct related_thread_group *grp)
 		return;
 
 	list_for_each_entry(p, &grp->tasks, grp_list) {
-		if (task_boost_policy(p) == SCHED_BOOST_ON_BIG) {
+		if (check_boost && task_boost_policy(p) == SCHED_BOOST_ON_BIG) {
 			group_boost = true;
 			break;
 		}
@@ -2778,10 +2780,9 @@ static void _set_preferred_cluster(struct related_thread_group *grp)
 			continue;
 
 		combined_demand += p->ravg.coloc_demand;
-		if (!trace_sched_set_preferred_cluster_enabled()) {
-			if (combined_demand > sched_group_upmigrate)
-				break;
-		}
+		if (!check_boost && !trace &&
+		    combined_demand > sched_group_upmigrate)
+			break;
 	}
 
 	grp->last_update = wallclock;
@@ -2798,6 +2799,13 @@ out:
 
 void set_preferred_cluster(struct related_thread_group *grp)
 {
+	u64 wallclock = sched_ktime_clock();
+
+	/* Membership changes use the locked helper and bypass this shortcut. */
+	if (wallclock - READ_ONCE(grp->last_update) <
+	    READ_ONCE(sched_ravg_window) / 10)
+		return;
+
 	raw_spin_lock(&grp->lock);
 	_set_preferred_cluster(grp);
 	raw_spin_unlock(&grp->lock);
@@ -3667,7 +3675,7 @@ void walt_sched_init_rq(struct rq *rq)
 		memset(&rq->load_subs[j], 0,
 				sizeof(struct load_subtractions));
 		rq->top_tasks[j] = kcalloc(NUM_LOAD_INDICES,
-				sizeof(u8), GFP_NOWAIT);
+				sizeof(*rq->top_tasks[j]), GFP_NOWAIT);
 		/* No other choice */
 		BUG_ON(!rq->top_tasks[j]);
 		clear_top_tasks_bitmap(rq->top_tasks_bitmap[j]);
