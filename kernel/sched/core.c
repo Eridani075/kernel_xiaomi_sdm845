@@ -7896,8 +7896,13 @@ static void cpu_cgroup_attach(struct cgroup_taskset *tset)
 	struct task_struct *task;
 	struct cgroup_subsys_state *css;
 
-	cgroup_taskset_for_each(task, css, tset)
+	cgroup_taskset_for_each(task, css, tset) {
 		sched_move_task(task);
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_UCLAMP_TASK_GROUP)
+		sync_cgroup_colocation(task,
+			css_tg(css)->uclamp[UCLAMP_MIN].value > 0);
+#endif
+	}
 }
 
 #ifdef CONFIG_UCLAMP_TASK_GROUP

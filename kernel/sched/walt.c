@@ -2928,18 +2928,28 @@ add_task_to_group(struct task_struct *p, struct related_thread_group *grp)
 	return 0;
 }
 
+static inline bool walt_task_colocated(struct task_struct *p)
+{
+#ifdef CONFIG_SCHED_TUNE
+	return schedtune_task_colocated(p);
+#elif defined(CONFIG_UCLAMP_TASK)
+	return uclamp_eff_value(p, UCLAMP_MIN) > 0;
+#else
+	return false;
+#endif
+}
+
 void add_new_task_to_grp(struct task_struct *new)
 {
 	unsigned long flags;
 	struct related_thread_group *grp;
 
 	/*
-	 * If the task does not belong to colocated schedtune
-	 * cgroup, nothing to do. We are checking this without
-	 * lock. Even if there is a race, it will be added
-	 * to the co-located cgroup via cgroup attach.
+	 * If the task does not belong to a colocated cgroup, nothing to do.
+	 * We are checking this without lock. Even if there is a race, it will
+	 * be added to the co-located cgroup via cgroup attach.
 	 */
-	if (!schedtune_task_colocated(new))
+	if (!walt_task_colocated(new))
 		return;
 
 	grp = lookup_related_thread_group(DEFAULT_CGROUP_COLOC_ID);
@@ -2947,10 +2957,10 @@ void add_new_task_to_grp(struct task_struct *new)
 
 	/*
 	 * It's possible that someone already added the new task to the
-	 * group. or it might have taken out from the colocated schedtune
-	 * cgroup. check these conditions under lock.
+	 * group, or it might have been taken out from the colocated
+	 * cgroup. Check these conditions under lock.
 	 */
-	if (!schedtune_task_colocated(new) || new->grp) {
+	if (!walt_task_colocated(new) || new->grp) {
 		write_unlock_irqrestore(&related_thread_group_lock, flags);
 		return;
 	}
@@ -3021,7 +3031,7 @@ unsigned int sched_get_group_id(struct task_struct *p)
 	return group_id;
 }
 
-#if defined(CONFIG_SCHED_TUNE)
+#if defined(CONFIG_SCHED_TUNE) || defined(CONFIG_UCLAMP_TASK)
 /*
  * We create a default colocation group at boot. There is no need to
  * synchronize tasks between cgroups at creation time because the
