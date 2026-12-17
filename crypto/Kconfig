@@ -1860,6 +1860,16 @@ config CRYPTO_ZSTD
 	help
 	  This is the zstd algorithm.
 
+config CRYPTO_ZSTD_DEF_LEVEL
+	int "Default Zstd compression level"
+	depends on CRYPTO_ZSTD
+	range 1 22
+	default 3
+	help
+	  Default compression level used by the crypto zstd backend (e.g. ZRAM).
+	  Level 1 offers much faster compression and lower per-CPU workspace
+	  memory usage with only a small compression ratio trade-off.
+
 comment "Random Number Generation"
 
 config CRYPTO_ANSI_CPRNG

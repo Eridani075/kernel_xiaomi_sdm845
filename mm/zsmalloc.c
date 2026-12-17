@@ -2314,12 +2314,17 @@ static unsigned long zs_can_compact(struct size_class *class)
 }
 
 static unsigned long __zs_compact(struct zs_pool *pool,
-				  struct size_class *class)
+				  struct size_class *class,
+				  unsigned long max_pages)
 {
 	struct zs_compact_control cc;
 	struct zspage *src_zspage;
 	struct zspage *dst_zspage = NULL;
 	unsigned long pages_freed = 0;
+
+	/* Fast lockless check to avoid unnecessary class->lock contention */
+	if (!zs_can_compact(class))
+		return 0;
 
 	spin_lock(&class->lock);
 	while ((src_zspage = isolate_zspage(class, true))) {
@@ -2351,6 +2356,10 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 			free_zspage(pool, class, src_zspage);
 			pages_freed += class->pages_per_zspage;
 		}
+		if (max_pages && pages_freed >= max_pages) {
+			src_zspage = NULL;
+			break;
+		}
 		spin_unlock(&class->lock);
 		cond_resched();
 		spin_lock(&class->lock);
@@ -2364,23 +2373,36 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 	return pages_freed;
 }
 
-unsigned long zs_compact(struct zs_pool *pool)
+static unsigned long __zs_compact_pool(struct zs_pool *pool,
+				       unsigned long max_pages)
 {
 	int i;
 	struct size_class *class;
 	unsigned long pages_freed = 0;
 
 	for (i = ZS_SIZE_CLASSES - 1; i >= 0; i--) {
+		unsigned long budget = 0;
+
 		class = pool->size_class[i];
 		if (!class)
 			continue;
 		if (class->index != i)
 			continue;
-		pages_freed += __zs_compact(pool, class);
+		if (max_pages) {
+			if (pages_freed >= max_pages)
+				break;
+			budget = max_pages - pages_freed;
+		}
+		pages_freed += __zs_compact(pool, class, budget);
 	}
 	atomic_long_add(pages_freed, &pool->stats.pages_compacted);
 
 	return pages_freed;
+}
+
+unsigned long zs_compact(struct zs_pool *pool)
+{
+	return __zs_compact_pool(pool, 0);
 }
 EXPORT_SYMBOL_GPL(zs_compact);
 
@@ -2398,11 +2420,10 @@ static unsigned long zs_shrinker_scan(struct shrinker *shrinker,
 			shrinker);
 
 	/*
-	 * Compact classes and calculate compaction delta.
-	 * Can run concurrently with a manually triggered
-	 * (by user) compaction.
+	 * Compact classes up to sc->nr_to_scan so direct reclaim does not
+	 * stall across all size classes at once.
 	 */
-	pages_freed = zs_compact(pool);
+	pages_freed = __zs_compact_pool(pool, sc->nr_to_scan);
 
 	return pages_freed ? pages_freed : SHRINK_STOP;
 }
