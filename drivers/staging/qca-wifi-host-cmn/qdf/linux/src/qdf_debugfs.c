@@ -289,8 +289,11 @@ qdf_dentry_t qdf_debugfs_create_dir(const char *name, qdf_dentry_t parent)
 
 	if (!name)
 		return NULL;
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	dir = debugfs_create_dir(name, parent);
 
@@ -314,8 +317,11 @@ qdf_dentry_t qdf_debugfs_create_file(const char *name, uint16_t mode,
 	if (!name || !fops)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	file = debugfs_create_file(name, filemode, parent, fops,
@@ -339,8 +345,11 @@ qdf_dentry_t qdf_debugfs_create_u8(const char *name, uint16_t mode,
 	if (!name)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	return debugfs_create_u8(name, filemode, parent, value);
@@ -354,8 +363,11 @@ qdf_dentry_t qdf_debugfs_create_u16(const char *name, uint16_t mode,
 	if (!name)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	return debugfs_create_u16(name, filemode, parent, value);
@@ -371,8 +383,11 @@ qdf_dentry_t qdf_debugfs_create_u32(const char *name,
 	if (!name)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	return debugfs_create_u32(name, filemode, parent, value);
@@ -387,8 +402,11 @@ qdf_dentry_t qdf_debugfs_create_u64(const char *name, uint16_t mode,
 	if (!name)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	return debugfs_create_u64(name, filemode, parent, value);
@@ -403,8 +421,11 @@ qdf_dentry_t qdf_debugfs_create_atomic(const char *name, uint16_t mode,
 	if (!name)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	return debugfs_create_atomic_t(name, filemode, parent, value);
@@ -442,8 +463,11 @@ qdf_dentry_t qdf_debugfs_create_string(const char *name, uint16_t mode,
 	if (!name)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	return debugfs_create_file(name, filemode, parent, str,
@@ -505,8 +529,11 @@ qdf_dentry_t qdf_debugfs_create_file_simplified(
 	if (!name || !fops)
 		return NULL;
 
-	if (!parent)
+	if (!parent) {
 		parent = qdf_debugfs_get_root();
+		if (!parent)
+			return NULL;
+	}
 
 	filemode = qdf_debugfs_get_filemode(mode);
 	file = debugfs_create_file(name, filemode, parent, fops,
