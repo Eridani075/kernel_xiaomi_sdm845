@@ -224,7 +224,12 @@ static const struct file_operations fops_config_debugfs = {
 
 int hdd_debugfs_ini_config_init(struct hdd_context *hdd_ctx)
 {
-	if (!debugfs_create_file("ini_config", 0444, qdf_debugfs_get_root(),
+	struct dentry *root = qdf_debugfs_get_root();
+
+	if (!root)
+		return -EINVAL;
+
+	if (!debugfs_create_file("ini_config", 0444, root,
 				 hdd_ctx, &fops_config_debugfs))
 		return -EINVAL;
 
