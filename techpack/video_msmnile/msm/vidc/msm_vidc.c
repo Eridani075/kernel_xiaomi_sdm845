@@ -1200,6 +1200,32 @@ static inline int start_streaming(struct msm_vidc_inst *inst)
 		goto fail_start;
 	}
 
+	if (inst->vp9_reconfig_pending) {
+		dprintk(VIDC_WARN,
+			"VP9 bit depth reconfig: resetting HFI session %x\n",
+			hash32_ptr(inst->session));
+		rc = msm_comm_try_state(inst, MSM_VIDC_RELEASE_RESOURCES_DONE);
+		if (rc) {
+			dprintk(VIDC_ERR,
+				"VP9 reconfig: release resources failed: %d\n",
+				rc);
+			goto fail_start;
+		}
+		rc = msm_comm_set_color_format(inst,
+				msm_comm_get_hal_output_buffer(inst),
+				inst->fmts[CAPTURE_PORT].fourcc);
+		if (rc) {
+			dprintk(VIDC_ERR,
+				"VP9 reconfig: set color format failed: %d\n",
+				rc);
+			goto fail_start;
+		}
+		mutex_lock(&inst->lock);
+		inst->in_reconfig = false;
+		inst->vp9_reconfig_pending = false;
+		mutex_unlock(&inst->lock);
+	}
+
 	if (msm_comm_get_stream_output_mode(inst) ==
 			HAL_VIDEO_DECODER_SECONDARY) {
 		b.buffer_type = HAL_BUFFER_OUTPUT2;

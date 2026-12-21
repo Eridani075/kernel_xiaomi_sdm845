@@ -485,6 +485,10 @@ struct msm_vidc_inst {
 	enum multi_stream stream_output_mode;
 	struct v4l2_ctrl **ctrls;
 	int bit_depth;
+	bool seq_changed_done;
+	bool vp9_check_bit_depth;
+	bool vp9_reconfig_pending;
+	u32 last_seq_data[14];
 	struct kref kref;
 	bool in_flush;
 	bool out_flush;

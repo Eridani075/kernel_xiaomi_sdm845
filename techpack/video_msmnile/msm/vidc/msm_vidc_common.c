@@ -16,6 +16,7 @@
 #include <linux/slab.h>
 #include <linux/kernel.h>
 #include <linux/bitops.h>
+#include <linux/dma-buf.h>
 #include <soc/qcom/subsystem_restart.h>
 #include <asm/div64.h>
 #include "msm_vidc_common.h"
@@ -1777,6 +1778,8 @@ static void handle_event_change(enum hal_command_response cmd, void *data)
 	inst->reconfig_height = event_notify->height;
 	inst->reconfig_width = event_notify->width;
 	inst->bit_depth = event_notify->bit_depth;
+	inst->seq_changed_done = true;
+	memcpy(inst->last_seq_data, ptr, sizeof(inst->last_seq_data));
 
 	if (msm_comm_get_stream_output_mode(inst) ==
 			HAL_VIDEO_DECODER_SECONDARY) {
@@ -4384,6 +4387,82 @@ static int num_pending_qbufs(struct msm_vidc_inst *inst, u32 type)
 	return count;
 }
 
+static int msm_comm_check_vp9_bit_depth(struct msm_vidc_inst *inst,
+		struct msm_vidc_buffer *mbuf)
+{
+	struct vb2_buffer *vb = &mbuf->vvb.vb2_buf;
+	struct dma_buf *dbuf = mbuf->smem[0].dma_buf;
+	unsigned int offset = vb->planes[0].data_offset;
+	unsigned int bytesused = vb->planes[0].bytesused;
+	unsigned long page_num, page_off;
+	void *vaddr;
+	u8 b0, profile;
+	int new_bit_depth;
+
+	if (!inst->vp9_check_bit_depth || !inst->seq_changed_done ||
+	    inst->session_type != MSM_VIDC_DECODER ||
+	    inst->fmts[OUTPUT_PORT].fourcc != V4L2_PIX_FMT_VP9 ||
+	    (inst->flags & VIDC_SECURE))
+		return 0;
+
+	if (!dbuf || bytesused <= offset || offset >= vb->planes[0].length ||
+	    offset >= dbuf->size)
+		return 0;
+
+	if (dma_buf_begin_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
+			offset, 1))
+		return 0;
+
+	page_num = offset >> PAGE_SHIFT;
+	page_off = offset & ~PAGE_MASK;
+	vaddr = dma_buf_kmap(dbuf, page_num);
+	if (IS_ERR_OR_NULL(vaddr)) {
+		dma_buf_end_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
+				offset, 1);
+		return 0;
+	}
+
+	b0 = ((u8 *)vaddr)[page_off];
+	dma_buf_kunmap(dbuf, page_num, vaddr);
+	dma_buf_end_cpu_access_partial(dbuf, DMA_FROM_DEVICE, offset, 1);
+
+	/* VP9 uncompressed header starts with 2-bit frame_marker == 0b10 */
+	if (((b0 >> 6) & 0x3) != 0x2)
+		return 0;
+
+	inst->vp9_check_bit_depth = false;
+	profile = (((b0 >> 4) & 0x1) << 1) | ((b0 >> 5) & 0x1);
+	new_bit_depth = (profile >= 2) ?
+			MSM_VIDC_BIT_DEPTH_10 : MSM_VIDC_BIT_DEPTH_8;
+
+	if (new_bit_depth != inst->bit_depth) {
+		struct v4l2_event seq_changed_event = {0};
+		u32 *ptr = (u32 *)seq_changed_event.u.data;
+
+		dprintk(VIDC_WARN,
+			"VP9 bit depth changed (%d -> %d) on active session %x; triggering reconfig\n",
+			inst->bit_depth, new_bit_depth,
+			hash32_ptr(inst->session));
+
+		mutex_lock(&inst->lock);
+		inst->bit_depth = new_bit_depth;
+		inst->in_reconfig = true;
+		inst->vp9_reconfig_pending = true;
+		memcpy(ptr, inst->last_seq_data, sizeof(inst->last_seq_data));
+		mutex_unlock(&inst->lock);
+
+		ptr[2] = new_bit_depth;
+		ptr[9] = (new_bit_depth == MSM_VIDC_BIT_DEPTH_10) ?
+				V4L2_MPEG_VIDC_VIDEO_VP9_PROFILE_P2_10 :
+				V4L2_MPEG_VIDC_VIDEO_VP9_PROFILE_P0;
+		seq_changed_event.type = V4L2_EVENT_SEQ_CHANGED_INSUFFICIENT;
+		v4l2_event_queue_fh(&inst->event_handler, &seq_changed_event);
+		return 1;
+	}
+
+	return 0;
+}
+
 static int msm_comm_qbuf_to_hfi(struct msm_vidc_inst *inst,
 		struct msm_vidc_buffer *mbuf)
 {
@@ -4398,11 +4477,23 @@ static int msm_comm_qbuf_to_hfi(struct msm_vidc_inst *inst,
 	}
 	hdev = inst->core->device;
 
+	if (inst->vp9_reconfig_pending) {
+		mbuf->flags |= MSM_VIDC_FLAG_DEFERRED;
+		return 0;
+	}
+
 	populate_frame_data(&frame_data, mbuf, inst);
 	/* mbuf is not deferred anymore */
 	mbuf->flags &= ~MSM_VIDC_FLAG_DEFERRED;
 
 	if (mbuf->vvb.vb2_buf.type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		rc = msm_comm_check_vp9_bit_depth(inst, mbuf);
+		if (rc > 0) {
+			mbuf->flags |= MSM_VIDC_FLAG_DEFERRED;
+			return 0;
+		}
+		if (rc)
+			goto err_bad_input;
 		e = MSM_VIDC_DEBUGFS_EVENT_ETB;
 		rc = call_hfi_op(hdev, session_etb, inst->session, &frame_data);
 	} else if (mbuf->vvb.vb2_buf.type ==
@@ -4501,7 +4592,7 @@ int msm_comm_qbuf(struct msm_vidc_inst *inst, struct msm_vidc_buffer *mbuf)
 		return -EINVAL;
 	}
 
-	if (inst->state != MSM_VIDC_START_DONE) {
+	if (inst->state != MSM_VIDC_START_DONE || inst->vp9_reconfig_pending) {
 		mbuf->flags |= MSM_VIDC_FLAG_DEFERRED;
 		print_vidc_buffer(VIDC_DBG, "qbuf deferred", inst, mbuf);
 		return 0;
@@ -4616,7 +4707,7 @@ int msm_comm_qbuf_decode_batch(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	if (inst->state != MSM_VIDC_START_DONE) {
+	if (inst->state != MSM_VIDC_START_DONE || inst->vp9_reconfig_pending) {
 		mbuf->flags |= MSM_VIDC_FLAG_DEFERRED;
 		print_vidc_buffer(VIDC_DBG, "qbuf deferred", inst, mbuf);
 		return 0;
@@ -5431,6 +5522,10 @@ int msm_comm_flush(struct msm_vidc_inst *inst, u32 flags)
 
 	hdev = inst->core->device;
 	if (ip_flush) {
+		if (inst->session_type == MSM_VIDC_DECODER &&
+		    inst->fmts[OUTPUT_PORT].fourcc == V4L2_PIX_FMT_VP9 &&
+		    inst->seq_changed_done)
+			inst->vp9_check_bit_depth = true;
 		dprintk(VIDC_DBG, "Send flush on all ports to firmware\n");
 		rc = call_hfi_op(hdev, session_flush, inst->session,
 			HAL_FLUSH_ALL);
