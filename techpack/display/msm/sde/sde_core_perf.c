@@ -20,6 +20,7 @@
 #include "sde_kms.h"
 #include "sde_trace.h"
 #include "sde_crtc.h"
+#include "sde_plane.h"
 #include "sde_encoder.h"
 #include "sde_core_perf.h"
 
@@ -147,6 +148,71 @@ static void _sde_core_perf_calc_doze_suspend(struct drm_crtc *crtc,
 	}
 }
 
+static u64 _sde_core_perf_calc_min_clk(struct sde_kms *kms,
+		struct drm_crtc_state *state)
+{
+	const struct drm_display_mode *mode;
+	struct drm_plane *plane;
+	const struct drm_plane_state *pstate;
+	u64 pclk, line_rate, min_clk = 0;
+
+	if (!state->active || !state->plane_mask)
+		return 0;
+
+	mode = state->adjusted_mode.htotal ?
+			&state->adjusted_mode : &state->mode;
+	if (!mode->clock || !mode->htotal)
+		return 0;
+
+	pclk = (u64)mode->clock * 1000ULL;
+	line_rate = div_u64(pclk, mode->htotal);
+
+	drm_atomic_crtc_state_for_each_plane_state(plane, pstate, state) {
+		struct sde_plane_state *sde_pstate;
+		u32 src_w, src_h, dst_w, dst_h;
+		u32 h_deci, v_deci;
+		u64 plane_clk;
+
+		if (IS_ERR_OR_NULL(pstate) || !pstate->fb ||
+				!pstate->crtc_w || !pstate->crtc_h)
+			continue;
+
+		src_w = pstate->src_w >> 16;
+		src_h = pstate->src_h >> 16;
+		dst_w = pstate->crtc_w;
+		dst_h = pstate->crtc_h;
+		if (!src_w || !src_h)
+			continue;
+
+		sde_pstate = to_sde_plane_state(pstate);
+		if (sde_pstate->rotation & DRM_MODE_ROTATE_90)
+			swap(src_w, src_h);
+
+		h_deci = sde_plane_get_property(sde_pstate,
+				PLANE_PROP_H_DECIMATE);
+		v_deci = sde_plane_get_property(sde_pstate,
+				PLANE_PROP_V_DECIMATE);
+		if (h_deci && h_deci < 8)
+			src_w = (src_w + (1U << h_deci) - 1) >> h_deci;
+		if (v_deci && v_deci < 8)
+			src_h = (src_h + (1U << v_deci) - 1) >> v_deci;
+
+		if (src_h <= dst_h && src_w <= mode->htotal)
+			continue;
+
+		plane_clk = max(pclk, (u64)max(src_w, dst_w) * line_rate);
+		if (src_h > dst_h)
+			plane_clk = DIV_ROUND_UP_ULL(plane_clk * src_h, dst_h);
+
+		min_clk = max(min_clk, plane_clk);
+	}
+
+	if (min_clk && kms->perf.max_core_clk_rate)
+		min_clk = min(min_clk, kms->perf.max_core_clk_rate);
+
+	return min_clk;
+}
+
 static void _sde_core_perf_calc_crtc(struct sde_kms *kms,
 		struct drm_crtc *crtc,
 		struct drm_crtc_state *state,
@@ -216,6 +282,11 @@ static void _sde_core_perf_calc_crtc(struct sde_kms *kms,
 		}
 		perf->core_clk_rate = max(kms->perf.fix_core_clk_rate,
 						perf->core_clk_rate);
+	} else if (perf->core_clk_rate) {
+		u64 min_clk = _sde_core_perf_calc_min_clk(kms, state);
+
+		if (min_clk > perf->core_clk_rate)
+			perf->core_clk_rate = min_clk;
 	}
 
 	SDE_EVT32(DRMID(crtc), perf->core_clk_rate,
