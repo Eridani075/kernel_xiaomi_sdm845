@@ -578,8 +578,11 @@ int msm_comm_get_v4l2_profile(int fourcc, int profile)
 		return msm_comm_hal_to_v4l2(
 			V4L2_CID_MPEG_VIDC_VIDEO_HEVC_PROFILE,
 			profile);
-	case V4L2_PIX_FMT_VP8:
 	case V4L2_PIX_FMT_VP9:
+		return msm_comm_hal_to_v4l2(
+			V4L2_CID_MPEG_VIDC_VIDEO_VP9_PROFILE,
+			profile);
+	case V4L2_PIX_FMT_VP8:
 	case V4L2_PIX_FMT_MPEG2:
 		return 0;
 	default:
@@ -604,6 +607,9 @@ int msm_comm_get_v4l2_level(int fourcc, int level)
 			V4L2_CID_MPEG_VIDC_VIDEO_VP8_PROFILE_LEVEL,
 			level);
 	case V4L2_PIX_FMT_VP9:
+		return msm_comm_hal_to_v4l2(
+			V4L2_CID_MPEG_VIDC_VIDEO_VP9_LEVEL,
+			level);
 	case V4L2_PIX_FMT_MPEG2:
 		return 0;
 	default:
@@ -1758,6 +1764,12 @@ static void handle_event_change(enum hal_command_response cmd, void *data)
 			event_notify->crop_data.width);
 
 	mutex_lock(&inst->lock);
+	if (inst->bit_depth != event_notify->bit_depth) {
+		dprintk(VIDC_DBG,
+			"Bit depth changed from %u to %u, forcing insufficient\n",
+			inst->bit_depth, event_notify->bit_depth);
+		event = V4L2_EVENT_SEQ_CHANGED_INSUFFICIENT;
+	}
 	inst->in_reconfig = true;
 	inst->reconfig_height = event_notify->height;
 	inst->reconfig_width = event_notify->width;
