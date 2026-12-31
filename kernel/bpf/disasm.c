@@ -10,6 +10,8 @@
 #define __BPF_FUNC_STR_FN(x) [BPF_FUNC_ ## x] = __stringify(bpf_ ## x)
 static const char * const func_id_str[] = {
 	__BPF_FUNC_MAPPER(__BPF_FUNC_STR_FN)
+	__BPF_FUNC_STR_FN(get_retval),
+	__BPF_FUNC_STR_FN(set_retval),
 };
 #undef __BPF_FUNC_STR_FN
 

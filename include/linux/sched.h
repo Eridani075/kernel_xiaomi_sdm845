@@ -1279,6 +1279,9 @@ struct task_struct {
 	/* cg_list protected by css_set_lock and tsk->alloc_lock: */
 	struct list_head		cg_list;
 #endif
+#ifdef CONFIG_CGROUP_BPF
+	struct bpf_sockopt_kern		*bpf_sockopt_ctx;
+#endif
 #ifdef CONFIG_INTEL_RDT
 	u32				closid;
 	u32				rmid;

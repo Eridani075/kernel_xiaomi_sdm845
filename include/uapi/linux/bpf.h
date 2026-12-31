@@ -3915,6 +3915,9 @@ union bpf_attr {
 #define __BPF_ENUM_FN(x) BPF_FUNC_ ## x
 enum bpf_func_id {
 	__BPF_FUNC_MAPPER(__BPF_ENUM_FN)
+	/* Keep upstream numbers for the cgroup return-value helpers. */
+	BPF_FUNC_get_retval = 186,
+	BPF_FUNC_set_retval = 187,
 	__BPF_FUNC_MAX_ID,
 };
 #undef __BPF_ENUM_FN

@@ -15,6 +15,7 @@
 #include <linux/bpf.h>
 #include <linux/bpf-cgroup.h>
 #include <net/sock.h>
+#include <net/inet_common.h>
 #include <net/bpf_sk_storage.h>
 
 #include "../cgroup/cgroup-internal.h"
@@ -1100,6 +1101,56 @@ int __cgroup_bpf_run_filter_sk(struct sock *sk,
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sk);
 
+/* Applies the upstream bind return flags and sockopt errno semantics. */
+static int bpf_cgroup_run_sock_progs(struct bpf_prog_array __rcu **effective,
+				     void *ctx, u32 *bind_flags,
+				     struct bpf_sockopt_kern *sockopt)
+{
+	struct bpf_sockopt_kern *previous = current->bpf_sockopt_ctx;
+	struct bpf_prog_array_item *item;
+	struct bpf_prog_array *array;
+	struct bpf_prog *prog;
+	int err = 0;
+
+	migrate_disable();
+	rcu_read_lock();
+	if (sockopt)
+		current->bpf_sockopt_ctx = sockopt;
+	array = rcu_dereference(*effective);
+	for (item = array->items; (prog = READ_ONCE(item->prog)); item++) {
+		u32 ret;
+
+		if (unlikely(bpf_cgroup_storage_set(item->cgroup_storage)))
+			break;
+		ret = BPF_PROG_RUN(prog, ctx);
+		bpf_cgroup_storage_unset();
+		if (!(ret & 1)) {
+			err = -EPERM;
+			if (sockopt && sockopt->retval >= 0)
+				sockopt->retval = err;
+		}
+		if (bind_flags && (ret & 2))
+			*bind_flags |= BIND_NO_CAP_NET_BIND_SERVICE;
+	}
+	if (sockopt) {
+		current->bpf_sockopt_ctx = previous;
+		err = sockopt->retval;
+	}
+	rcu_read_unlock();
+	migrate_enable();
+	return err;
+}
+
+int __cgroup_bpf_run_filter_bind(struct sock *sk, struct sockaddr *uaddr,
+				 enum bpf_attach_type type, u32 *bind_flags)
+{
+	struct bpf_sock_addr_kern ctx = { .sk = sk, .uaddr = uaddr };
+	struct cgroup *cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+
+	return bpf_cgroup_run_sock_progs(&cgrp->bpf.effective[type], &ctx,
+					 bind_flags, NULL);
+}
+
 /**
  * __cgroup_bpf_run_filter_sock_addr() - Run a program on a sock and
  *                                       provided by user sockaddr
@@ -1414,14 +1465,12 @@ int __cgroup_bpf_run_filter_setsockopt(struct sock *sk, int *level,
 	}
 
 	lock_sock(sk);
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[BPF_CGROUP_SETSOCKOPT],
-				 &ctx, BPF_PROG_RUN);
+	ret = bpf_cgroup_run_sock_progs(&cgrp->bpf.effective[BPF_CGROUP_SETSOCKOPT],
+					 &ctx, NULL, &ctx);
 	release_sock(sk);
 
-	if (!ret) {
-		ret = -EPERM;
+	if (ret)
 		goto out;
-	}
 
 	if (ctx.optlen == -1) {
 		/* optlen set to -1, bypass kernel */
@@ -1507,24 +1556,14 @@ int __cgroup_bpf_run_filter_getsockopt(struct sock *sk, int level,
 	}
 
 	lock_sock(sk);
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[BPF_CGROUP_GETSOCKOPT],
-				 &ctx, BPF_PROG_RUN);
+	ret = bpf_cgroup_run_sock_progs(&cgrp->bpf.effective[BPF_CGROUP_GETSOCKOPT],
+					 &ctx, NULL, &ctx);
 	release_sock(sk);
 
-	if (!ret) {
-		ret = -EPERM;
+	if (ret < 0)
 		goto out;
-	}
 
 	if (optval && (ctx.optlen > max_optlen || ctx.optlen < 0)) {
-		ret = -EFAULT;
-		goto out;
-	}
-
-	/* BPF programs only allowed to set retval to 0, not some
-	 * arbitrary value.
-	 */
-	if (ctx.retval != 0 && ctx.retval != retval) {
 		ret = -EFAULT;
 		goto out;
 	}
@@ -1815,11 +1854,57 @@ const struct bpf_verifier_ops cg_sysctl_verifier_ops = {
 const struct bpf_prog_ops cg_sysctl_prog_ops = {
 };
 
+#ifdef CONFIG_NET
+BPF_CALL_0(bpf_get_retval)
+{
+	return current->bpf_sockopt_ctx->retval;
+}
+
+static const struct bpf_func_proto bpf_get_retval_proto = {
+	.func = bpf_get_retval,
+	.ret_type = RET_INTEGER,
+};
+
+BPF_CALL_1(bpf_set_retval, int, retval)
+{
+	current->bpf_sockopt_ctx->retval = retval;
+	return 0;
+}
+
+static const struct bpf_func_proto bpf_set_retval_proto = {
+	.func = bpf_set_retval,
+	.ret_type = RET_INTEGER,
+	.arg1_type = ARG_ANYTHING,
+};
+
+BPF_CALL_1(bpf_get_netns_cookie_sockopt, struct bpf_sockopt_kern *, ctx)
+{
+	const struct net *net = ctx ? sock_net(ctx->sk) : &init_net;
+
+	return net->net_cookie;
+}
+
+static const struct bpf_func_proto bpf_get_netns_cookie_sockopt_proto = {
+	.func		= bpf_get_netns_cookie_sockopt,
+	.gpl_only	= false,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_CTX_OR_NULL,
+};
+#endif
+
 static const struct bpf_func_proto *
 cg_sockopt_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 {
 	switch (func_id) {
+	case BPF_FUNC_get_current_pid_tgid:
+		return &bpf_get_current_pid_tgid_proto;
 #ifdef CONFIG_NET
+	case BPF_FUNC_get_retval:
+		return &bpf_get_retval_proto;
+	case BPF_FUNC_set_retval:
+		return &bpf_set_retval_proto;
+	case BPF_FUNC_get_netns_cookie:
+		return &bpf_get_netns_cookie_sockopt_proto;
 	case BPF_FUNC_sk_storage_get:
 		return &bpf_sk_storage_get_proto;
 	case BPF_FUNC_sk_storage_delete:
